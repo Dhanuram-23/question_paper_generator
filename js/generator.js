@@ -12,7 +12,7 @@
 // Either/Or: an entry may carry orB = { kind, type, from, places, mapType, mapName, subs }
 //   giving the kind of question for option (b). If orB is missing, (b) is the same kind as (a).
 //   e.g. { kind:"single", type:"long", n:1, from:"history", orB:{ kind:"single", type:"timeline", from:"history" } }
-// from = "any" uses the weightage ratio (e.g. History 3 : Geography 2 : Civics 1 : Economics 1).
+// from = "any" uses the per-part division counts when supplied.
 
 export const QUESTION_TYPES = {
   mcq: "Choose the correct answer",
@@ -169,21 +169,6 @@ function pickSpread(pool, n, rng, used) {
   return picked;
 }
 
-function apportion(n, sections, weightsIn, tally) {
-  const anySet = sections.some((s) => Number(weightsIn[s]) > 0);
-  const weights = anySet ? weightsIn : Object.fromEntries(sections.map((s) => [s, 1]));
-  const W = sections.reduce((s, x) => s + (Number(weights[x]) || 0), 0);
-  if (!W) return Object.fromEntries(sections.map((s, i) => [s, i === 0 ? n : 0]));
-  const T = sections.reduce((s, x) => s + (tally[x] || 0), 0) + n;
-  const want = sections.map((s) => Math.max(0, (T * (Number(weights[s]) || 0)) / W - (tally[s] || 0)));
-  const sum = want.reduce((a, b) => a + b, 0) || 1;
-  const exact = want.map((w) => (w / sum) * n);
-  const out = exact.map(Math.floor);
-  let left = n - out.reduce((a, b) => a + b, 0);
-  exact.map((x, i) => [x - Math.floor(x), i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (left-- > 0) out[i]++; });
-  return Object.fromEntries(sections.map((s, i) => [s, out[i]]));
-}
-
 function draw(ctx, type, n, from) {
   if (n <= 0) return [];
   const get = (t, f) => poolOf(ctx.bank, t, ctx.units, f);
@@ -192,12 +177,7 @@ function draw(ctx, type, n, from) {
     picked = pickSpread(get(type, from), n, ctx.rng, ctx.used);
   } else {
     const full = get(type, "any").filter((q) => !ctx.used.has(q.id));
-    const secs = [...new Set(full.map((q) => q.section))]
-      .filter((s) => Number(ctx.weights[s]) !== 0 || ctx.weights[s] === undefined);
-    const plan = apportion(n, secs, ctx.weights, ctx.tally);
-    for (const s of secs) picked.push(...pickSpread(full.filter((q) => q.section === s), plan[s], ctx.rng, ctx.used));
-    if (picked.length < n) picked.push(...pickSpread(full, n - picked.length, ctx.rng, ctx.used));
-    picked = shuffle(picked, ctx.rng);
+    picked = pickSpread(full, n, ctx.rng, ctx.used);
   }
   for (const alt of ctx.noFallback ? [] : FALLBACK[type] || []) {
     if (picked.length >= n) break;
@@ -257,20 +237,66 @@ function buildEntry(ctx, e, count) {
   return draw(ctx, e.type, count, e.from).map((q) => ({ kind: "single", ...qView(q) }));
 }
 
-const isFixed = (e) => (e.kind === "group"
-  ? (e.subs || []).every((s) => (s.from || e.from) && (s.from || e.from) !== "any")
-  : e.from && e.from !== "any");
+const sourceOf = (e) => e.kind === "group" ? (e.subs?.[0]?.from || e.from || "any") : (e.from || "any");
+const isFixed = (e) => sourceOf(e) !== "any";
+const slotSource = (e, part) => sourceOf(e) === "any" && part.eitherOr && e.orB ? sourceOf(e.orB) : sourceOf(e);
 export const partLabel = (p) => [p.title, `${p.roman ? p.roman + ". " : ""}${p.instr || ""}`.trim()].filter(Boolean).join(" ") || "Part";
 
-export function generatePaper(bank, pattern, units, seed, weights = {}) {
-  const ctx = { bank, units, rng: makeRng(seed), used: new Set(), weights, tally: {}, warnings: [], label: "" };
+/** Count a numbered question once; its primary (a) side determines the division. */
+export function divisionPlan(part, divisions) {
+  const slots = part.mix.flatMap((raw) => Array.from({ length: Number.isSafeInteger(Number(raw.n)) && Number(raw.n) > 0 && Number(raw.n) <= 500 ? Number(raw.n) : 0 }, () => normaliseEntry(raw)));
+  const counts = part.divisionCounts || {};
+  const errors = [];
+  if (part.mix.some((e) => !Number.isSafeInteger(Number(e.n)) || Number(e.n) < 0 || Number(e.n) > 500))
+    errors.push(`${partLabel(part)}: each question kind needs a whole number between 0 and 500.`);
+  if (!divisions?.length) return { slots: slots.map((e) => ({ e, division: slotSource(e, part) })), errors };
+  if (divisions.some((id) => !Number.isSafeInteger(counts[id]) || counts[id] < 0))
+    errors.push(`${partLabel(part)}: enter a non-negative whole number for every division.`);
+  if (divisions.reduce((sum, id) => sum + (Number(counts[id]) || 0), 0) !== slots.length)
+    errors.push(`${partLabel(part)}: division counts must total ${slots.length} numbered questions.`);
+  const remaining = Object.fromEntries(divisions.map((id) => [id, Number(counts[id]) || 0]));
+  for (const e of slots) {
+    const fixed = slotSource(e, part);
+    if (fixed !== "any") {
+      if (!(fixed in remaining)) errors.push(`${partLabel(part)}: unknown division ${fixed}.`);
+      else remaining[fixed]--;
+    }
+    const sources = e.kind === "group" ? (e.subs || []).map((s) => s.from || e.from || "any") : [fixed];
+    if (sources.some((s) => s !== "any" && s !== fixed))
+      errors.push(`${partLabel(part)}: a combined question must use one division.`);
+    if (part.eitherOr && e.orB) {
+      const b = sourceOf(e.orB);
+      if (b !== "any" && fixed !== "any" && b !== fixed)
+        errors.push(`${partLabel(part)}: Either/Or choices must use the same division.`);
+      if (e.orB.kind === "group" && e.orB.subs.some((s) => s.from !== "any" && s.from !== b))
+        errors.push(`${partLabel(part)}: a combined question must use one division.`);
+    }
+  }
+  for (const id of divisions) if (remaining[id] < 0)
+    errors.push(`${partLabel(part)}: ${id} has more fixed questions than its requested count.`);
+  const planned = slots.map((e) => {
+    const fixed = slotSource(e, part);
+    const division = fixed === "any" ? divisions.find((id) => remaining[id] > 0) : fixed;
+    if (fixed === "any" && division) remaining[division]--;
+    return { e, division };
+  });
+  return { slots: planned, errors: [...new Set(errors)] };
+}
+
+const withDivision = (e, id) => {
+  if (!id) return e;
+  if (e.kind === "group") return { ...e, from: id, subs: e.subs.map((s) => ({ ...s, from: s.from && s.from !== "any" ? s.from : id })) };
+  return { ...e, from: e.from && e.from !== "any" ? e.from : id };
+};
+
+export function generatePaper(bank, pattern, units, seed, divisions = []) {
+  const ctx = { bank, units, rng: makeRng(seed), used: new Set(), tally: {}, warnings: [], label: "" };
   const tasks = [];
-  pattern.parts.forEach((part, pi) => part.mix.forEach((raw) => {
-    const e = normaliseEntry(raw);
-    if (!entryCount(e)) return;
+  pattern.parts.forEach((part, pi) => divisionPlan(part, divisions).slots.forEach(({ e: raw, division }) => {
+    const e = withDivision(raw, division);
+    if (e.orB) e.orB = withDivision(e.orB, division);
     const label = partLabel(part);
     if (part.eitherOr && e.orB) {
-      // (a) and (b) are different kinds: build each side separately, then pair them up
       const pair = { pi, e, per: 2, label, sides: [] };
       tasks.push(pair);
       pair.sides.push({ e, label, bodies: null }, { e: e.orB, label: `${label} (b)`, bodies: null });
@@ -280,8 +306,8 @@ export function generatePaper(bank, pattern, units, seed, weights = {}) {
   }));
   const jobs = [];
   for (const t of tasks) {
-    if (t.sides) t.sides.forEach((sd) => jobs.push({ spec: sd.e, n: entryCount(t.e), label: sd.label, set: (b) => (sd.bodies = b) }));
-    else jobs.push({ spec: t.e, n: entryCount(t.e) * t.per, label: t.label, set: (b) => (t.bodies = b) });
+    if (t.sides) t.sides.forEach((sd) => jobs.push({ spec: sd.e, n: 1, label: sd.label, set: (b) => (sd.bodies = b) }));
+    else jobs.push({ spec: t.e, n: t.per, label: t.label, set: (b) => (t.bodies = b) });
   }
   const order = [...jobs.filter((j) => isFixed(j.spec)), ...jobs.filter((j) => !isFixed(j.spec))];
   for (const j of order) { ctx.label = j.label; j.set(buildEntry(ctx, j.spec, j.n)); }
@@ -289,16 +315,14 @@ export function generatePaper(bank, pattern, units, seed, weights = {}) {
     if (!t.sides) continue;
     const [A, B] = t.sides.map((sd) => sd.bodies || []);
     t.bodies = [];
-    for (let i = 0; i < entryCount(t.e); i++) t.bodies.push(A[i], B[i]);
+    t.bodies.push(A[0], B[0]);
   }
 
   const parts = pattern.parts.map((part, pi) => {
     const items = [];
     for (const t of tasks.filter((x) => x.pi === pi)) {
-      for (let i = 0; i < entryCount(t.e); i++) {
-        const alts = t.bodies.slice(i * t.per, i * t.per + t.per);
-        if (alts.length === t.per && alts.every(Boolean)) items.push({ entry: t.e, alts });
-      }
+      const alts = t.bodies;
+      if (alts.length === t.per && alts.every(Boolean)) items.push({ entry: t.e, alts });
     }
     return { ...part, items };
   });
@@ -316,11 +340,11 @@ export function usedIds(paper) {
   return ids;
 }
 
-export function swapAlt(bank, paper, partIdx, itemIdx, altIdx, units, weights = {}, rng = Math.random) {
+export function swapAlt(bank, paper, partIdx, itemIdx, altIdx, units, rng = Math.random) {
   const item = paper.parts[partIdx].items[itemIdx];
   const old = item.alts[altIdx];
   // noFallback: a swap must give the same kind of question (e.g. timeline stays timeline)
-  const ctx = { bank, units, rng: () => rng(), used: usedIds(paper), weights, tally: {}, warnings: [], label: "", noFallback: true };
+  const ctx = { bank, units, rng: () => rng(), used: usedIds(paper), tally: {}, warnings: [], label: "", noFallback: true };
   let e = altIdx === 1 && item.entry.orB ? item.entry.orB : item.entry;
   if (e.kind === "single" && old.src) e = { ...e, from: old.src.split(" ")[0], type: old.type || e.type };
   const [fresh] = buildEntry(ctx, e, 1);
@@ -335,7 +359,7 @@ export function sectionTally(paper) {
   paper.parts.forEach((p) => p.items.forEach((it) => {
     const b = it.alts[0];
     if (b.kind === "single") add(b);
-    if (b.kind === "group") b.subs.forEach((s) => s.items.forEach(add));
+    if (b.kind === "group") add(b.subs[0]?.items[0]);
     if (b.kind === "map") add(b.places[0]);
   }));
   return t;

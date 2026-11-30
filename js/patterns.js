@@ -6,7 +6,6 @@ export const DEFAULT_PATTERNS = [
     name: "June Monthly Test – 50 marks (Social)",
     builtin: true,
     subject: "social",
-    weights: { history: 3, geography: 2, civics: 1, economics: 1 },
     header: { school: "THE CRESCENT MATRIC. HR. SEC. SCHOOL - UTHAMAPALAYAM", exam: "June Monthly Test – 2026", cls: "X – A", time: "1 Hr 30 Min" },
     parts: [
       { title: "", roman: "I", instr: "Choose the correct answer", marks: 1, answerAny: "", eitherOr: false, compulsory: false,

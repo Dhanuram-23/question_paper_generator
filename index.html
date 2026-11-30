@@ -7,7 +7,7 @@
   <title>Question Paper Generator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;600;700&family=Noto+Sans+Tamil:wght@400;600;700&family=Noto+Serif:wght@400;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="css/style.css?v=9" />
+  <link rel="stylesheet" href="css/style.css?v=10" />
 </head>
 <body>
   <header class="app-header no-print">
@@ -34,11 +34,6 @@
         <span class="muted" id="bank-info"></span>
       </div>
       <div id="unit-groups"></div>
-      <div id="weights-box" class="weights hidden">
-        <strong>Weightage (ratio of questions)</strong>
-        <div class="row" id="weights"></div>
-        <span class="muted small">Example 3 : 2 : 1 : 1 → for every 7 questions, 3 History, 2 Geography, 1 Civics, 1 Economics. Use 0 to leave a section out.</span>
-      </div>
     </section>
 
     <section class="card hidden" id="step-pattern">
@@ -56,8 +51,8 @@
       </div>
 
       <p class="muted small">Each part keeps the same kinds of questions as the model paper, in the same order.
-        <b>From</b> = which section to take them from (<i>any</i> follows the weightage ratio).
-        <b>Combined</b> = one question made of parts, e.g. 2 Distinguish + 1 Give reason.</p>
+        <b>From</b> = which division to take them from (<i>any</i> uses the counts entered for that part).
+        Enter a count for every division in every part; the sum must equal its numbered questions. Combined questions and maps each count as one.</p>
       <div id="pattern-parts"></div>
       <div class="row">
         <button class="btn small" id="part-add">+ Add part</button>
@@ -172,6 +167,6 @@
   </section>
 
   <footer class="no-print muted">Questions come only from the textbook exercise bank in <code>/data</code>. Nothing is made up. · Version <b id="app-version">?</b></footer>
-  <script type="module" src="js/app.js?v=9"></script>
+  <script type="module" src="js/app.js?v=10"></script>
 </body>
 </html>

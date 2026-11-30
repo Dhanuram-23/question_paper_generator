@@ -1,4 +1,4 @@
-import { generatePaper, swapAlt, patternTotal, partCount, unitKey, QUESTION_TYPES, normaliseEntry, normaliseB, sectionTally, isAnyUnit } from "./generator.js?v=9";
+import { generatePaper, swapAlt, patternTotal, partCount, unitKey, QUESTION_TYPES, normaliseEntry, normaliseB, sectionTally, divisionPlan, isAnyUnit } from "./generator.js?v=10";
 import { loadPatterns, savePattern, deletePattern } from "./patterns.js?v=9";
 import { prepareDoc, applyEdit, addOwnQuestion, moveQuestion } from "./render.js?v=9";
 import { paginate } from "./paginate.js?v=9";
@@ -7,7 +7,7 @@ import { extractText, loadScript } from "./fileText.js?v=9";
 import { buildDocx } from "./docxExport.js?v=9";
 import { loadLayout, saveLayout, DEFAULT_LAYOUT, PAPER_SIZES, FONTS, applyLayoutToPage } from "./layout.js?v=9";
 
-export const APP_VERSION = "v9";
+export const APP_VERSION = "v10";
 const DOCX_LIB = "https://cdn.jsdelivr.net/npm/docx@9.6.1/dist/index.iife.js";
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -15,7 +15,7 @@ const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
 const HEADER_FIELDS = [["school", "h-school"], ["exam", "h-exam"], ["cls", "h-cls"], ["date", "h-date"], ["time", "h-time"]];
 
 const state = {
-  layout: loadLayout(), catalog: null, cls: null, subject: null, bank: [], units: new Set(), weights: {},
+  layout: loadLayout(), catalog: null, cls: null, subject: null, bank: [], units: new Set(),
   pattern: null, paper: null, header: null, seed: "", edited: false, pages: null, dirty: false,
 };
 
@@ -71,7 +71,6 @@ async function selectSubject(subject) {
     $("bank-info").textContent = `${state.bank.length} exercise questions in the bank (` +
       Object.entries(kinds).map(([k, n]) => `${QUESTION_TYPES[k] || k} ${n}`).join(", ") + ").";
   }
-  renderWeights();
   refreshPatternList();
   show("step-units"); show("step-pattern"); show("step-generate");
   const list = loadPatterns();
@@ -79,7 +78,7 @@ async function selectSubject(subject) {
   selectPattern(Math.max(0, first));
 }
 
-// ================= 3. units + weightage =================
+// ================= 3. units =================
 function renderUnits() {
   state.units = new Set();
   const counts = {};
@@ -105,23 +104,6 @@ function renderUnits() {
 function setAllUnits(on) { document.querySelectorAll(".unit-cb, .sec-toggle").forEach((cb) => (cb.checked = on)); syncUnits(); }
 function syncUnits() { state.units = new Set([...document.querySelectorAll(".unit-cb:checked")].map((cb) => cb.value)); }
 
-const weightKey = () => `qpg.weights.${state.cls}.${state.subject.id}`;
-function renderWeights(fromPattern) {
-  if (!hasSections()) { hide("weights-box"); state.weights = {}; return; }
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(weightKey())) || {}; } catch { /* ignore */ }
-  const secs = state.subject.sections;
-  state.weights = Object.fromEntries(secs.map((s) => [s.id, Number(fromPattern?.[s.id] ?? saved[s.id] ?? s.weight ?? 1)]));
-  $("weights").innerHTML = secs.map((s, i) =>
-    `${i ? '<span class="colon">:</span>' : ""}<label>${esc(s.name)} <input type="number" min="0" data-w="${s.id}" value="${state.weights[s.id]}"></label>`).join("");
-  $("weights").oninput = (e) => {
-    if (!e.target.dataset.w) return;
-    state.weights[e.target.dataset.w] = Number(e.target.value) || 0;
-    localStorage.setItem(weightKey(), JSON.stringify(state.weights));
-  };
-  show("weights-box");
-}
-
 // ================= 4. pattern =================
 function wirePattern() {
   $("model-file").onchange = onModelUpload;
@@ -134,7 +116,9 @@ function wirePattern() {
   $("pattern-save").onclick = () => {
     const name = $("pattern-name").value.trim();
     if (!name) return alert("Give the pattern a name first.");
-    savePattern({ name, subject: state.subject?.id, weights: { ...state.weights }, header: headerFromInputs(), parts: state.pattern.parts });
+    const errors = divisionErrors();
+    if (errors.length) return warn(errors);
+    savePattern({ name, subject: state.subject?.id, header: headerFromInputs(), parts: state.pattern.parts });
     refreshPatternList(name);
     alert("Pattern saved in this browser.");
   };
@@ -196,16 +180,28 @@ function selectPattern(i) {
   $("pattern-select").value = i;
   $("pattern-name").value = p.builtin ? "" : p.name;
   if (p.header) for (const [k, id] of HEADER_FIELDS) if (p.header[k] && !$(id).value) setField(id, p.header[k]);
-  if (p.weights && state.subject) renderWeights(p.weights);
   renderPatternEditor();
 }
+
+const divisionIds = () => hasSections() ? state.subject.sections.map((s) => s.id) : [];
+function initialDivisionCounts(part) {
+  const ids = divisionIds();
+  if (!ids.length || part.divisionCounts) return;
+  const slots = divisionPlan(part, []).slots;
+  const counts = Object.fromEntries(ids.map((id) => [id, 0]));
+  let flexible = 0;
+  for (const { division } of slots) if (division in counts) counts[division]++; else flexible++;
+  for (let i = 0; i < flexible; i++) counts[ids[i % ids.length]]++;
+  part.divisionCounts = counts;
+}
+const divisionErrors = () => state.pattern.parts.flatMap((p) => divisionPlan(p, divisionIds()).errors);
 
 // ----- pattern editor -----
 const KIND_OPTIONS = [...Object.entries(QUESTION_TYPES).filter(([k]) => k !== "map"), ["map", "Map – mark places"], ["group", "Combined question (parts a, b…)"]];
 const typeOptions = (sel, withSpecial) =>
   (withSpecial ? KIND_OPTIONS : Object.entries(QUESTION_TYPES).filter(([k]) => k !== "map"))
     .map(([k, v]) => `<option value="${k}" ${k === sel ? "selected" : ""}>${v}</option>`).join("");
-const fromOptions = (sel) => [["any", hasSections() ? "any (ratio)" : "any"], ...(hasSections() ? state.subject.sections.map((s) => [s.id, s.name]) : [])]
+const fromOptions = (sel) => [["any", hasSections() ? "any (use division counts)" : "any"], ...(hasSections() ? state.subject.sections.map((s) => [s.id, s.name]) : [])]
   .map(([k, v]) => `<option value="${k}" ${k === (sel || "any") ? "selected" : ""}>${v}</option>`).join("");
 
 // Either/Or: choose what kind of question option (b) is. "same" = same kind as (a).
@@ -234,6 +230,9 @@ function orBEditor(pi, ei, e) {
 function renderPatternEditor() {
   let qn = 0;
   $("pattern-parts").innerHTML = state.pattern.parts.map((p, pi) => {
+    initialDivisionCounts(p);
+    const ids = divisionIds();
+    const { errors } = divisionPlan(p, ids);
     const entries = p.mix.map((e, ei) => {
       const first = qn + 1; qn += Number(e.n) || 0;
       const qlabel = e.n > 1 ? `Q ${first}–${qn}` : `Q ${first}`;
@@ -268,6 +267,11 @@ function renderPatternEditor() {
         <span class="muted small">= ${partCount(p)} Qs, ${(Number(p.answerAny) || partCount(p)) * p.marks} marks</span>
         <button class="btn tiny ghost" data-act="part-del" data-p="${pi}" title="Remove part">✕ part</button>
       </div>
+      ${ids.length ? `<div class="division-counts"><strong>Number of questions from each division in this part</strong>
+        <div class="row">${state.subject.sections.map((s) => `<label>${esc(s.name)}
+          <input type="number" min="0" step="1" data-p="${pi}" data-division="${esc(s.id)}" value="${esc(p.divisionCounts[s.id] ?? 0)}"></label>`).join("")}</div>
+        <span class="muted small">Total: ${ids.reduce((sum, id) => sum + (Number(p.divisionCounts[id]) || 0), 0)} / ${partCount(p)} numbered questions</span>
+        ${errors.map((msg) => `<div class="warn">⚠️ ${esc(msg)}</div>`).join("")}</div>` : ""}
       <div class="mix">${entries}<button class="btn tiny" data-act="entry-add" data-p="${pi}">+ question kind</button></div>
     </div>`;
   }).join("");
@@ -276,6 +280,11 @@ function renderPatternEditor() {
 
 function onPatternField(e, isChange) {
   const d = e.target.dataset;
+  if (d.division !== undefined && d.p !== undefined) {
+    state.pattern.parts[+d.p].divisionCounts[d.division] = e.target.value === "" ? "" : Number(e.target.value);
+    if (isChange) renderPatternEditor();
+    return;
+  }
   if (d.p === undefined || !d.f) return;
   const part = state.pattern.parts[+d.p];
   const v = e.target.type === "checkbox" ? e.target.checked : e.target.type === "number" ? (e.target.value === "" ? "" : Number(e.target.value)) : e.target.value;
@@ -332,8 +341,10 @@ function generate(seed) {
   if (!state.bank.length) return warn(["The question bank for this subject is empty – see the message in step 3."]);
   if (!state.units.size) return warn(["Select at least one unit."]);
   if (!state.pattern.parts.length) return warn(["The pattern has no parts."]);
+  const errors = divisionErrors();
+  if (errors.length) return warn(errors);
   state.seed = seed;
-  const { parts, warnings } = generatePaper(state.bank, state.pattern, [...state.units], seed, state.weights);
+  const { parts, warnings } = generatePaper(state.bank, state.pattern, [...state.units], seed, divisionIds());
   state.paper = { parts: JSON.parse(JSON.stringify(parts)) };
   state.header = { ...headerFromInputs(), subject: state.subject.name, marks: "" };
   if (!state.header.cls) state.header.cls = state.cls;
@@ -377,7 +388,7 @@ function wirePreview() {
     const [pi, ii, ai] = [+b.dataset.p, +b.dataset.i, +b.dataset.a];
     const act = b.dataset.act;
     if (act === "swap") {
-      if (!swapAlt(state.bank, state.paper, pi, ii, ai, [...state.units], state.weights)) alert("No other unused question of this kind is available. You can type over the question to change it.");
+      if (!swapAlt(state.bank, state.paper, pi, ii, ai, [...state.units])) alert("No other unused question of this kind is available. You can type over the question to change it.");
     } else if (act === "del") {
       if (!confirm("Remove this question from the paper?")) return;
       state.paper.parts[pi].items.splice(ii, 1);
@@ -440,8 +451,12 @@ function drawPaper() {
   if (hasSections()) {
     const tally = sectionTally(state.paper);
     const secs = state.subject.sections;
-    t = "Questions by section: " + secs.map((s) => `${s.name} ${tally[s.id] || 0}`).join(" · ") +
-      `   (weightage asked: ${secs.map((s) => state.weights[s.id] ?? 0).join(" : ")})`;
+    t = "Questions by division: " + secs.map((s) => `${s.name} ${tally[s.id] || 0}`).join(" · ");
+    state.paper.parts.forEach((part, i) => {
+      const actual = sectionTally({ parts: [part] });
+      t += `\n${part.roman ? `Part ${part.roman}` : `Part ${i + 1}`}: ` +
+        secs.map((s) => `${s.name} ${actual[s.id] || 0}/${state.pattern.parts[i].divisionCounts?.[s.id] ?? 0}`).join(" · ");
+    });
   }
   if (state.pages.overflow) t += "  ⚠️ A question is taller than a whole page – make the font smaller or the margins narrower.";
   $("tally").textContent = t;
